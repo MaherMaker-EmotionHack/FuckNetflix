@@ -1,0 +1,19 @@
+[build]
+  command = "npm install && npm run build"
+
+[start]
+  command = "npm start"
+
+[env]
+  NODE_ENV = "production"
+
+[services]
+  [[services.web]]
+    name = "netflix-code-monitor"
+    port = 3000
+    
+    [services.web.healthcheck]
+      path = "/health"
+      interval = "30s"
+      timeout = "10s"
+      retries = 3
