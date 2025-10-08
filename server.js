@@ -103,6 +103,7 @@ class NetflixCodeServer {
     this.app.post('/api/monitor/start', this.startMonitorHandler.bind(this));
     this.app.post('/api/monitor/stop', this.stopMonitorHandler.bind(this));
     this.app.post('/api/monitor/test', this.testConnectionHandler.bind(this));
+    this.app.post('/api/monitor/fetch-recent', this.fetchRecentHandler.bind(this));
 
     // Serve main application
     this.app.get('/', (req, res) => {
@@ -280,6 +281,33 @@ class NetflixCodeServer {
   }
 
   /**
+   * Fetch recent emails (including already read ones)
+   */
+  async fetchRecentHandler(req, res) {
+    try {
+      const days = req.body.days !== undefined ? parseInt(req.body.days) : 1;
+      
+      if (!this.emailMonitor.isConnected) {
+        return res.status(400).json({ 
+          error: 'Email monitor is not connected. Start monitoring first.' 
+        });
+      }
+      
+      await this.emailMonitor.fetchRecentEmails(days);
+      const message = days === 0 
+        ? 'Fetching all Netflix emails...' 
+        : `Fetching Netflix emails from the last ${days} day(s)...`;
+      res.json({ 
+        message,
+        info: 'Check the server logs for results' 
+      });
+    } catch (error) {
+      console.error('Error fetching recent emails:', error.message);
+      res.status(500).json({ error: 'Failed to fetch recent emails' });
+    }
+  }
+
+  /**
    * Set up Socket.IO events
    */
   setupSocketEvents() {
@@ -382,7 +410,7 @@ class NetflixCodeServer {
     try {
       await this.initialize();
 
-      this.server.listen(this.port, () => {
+      this.server.listen(this.port, '0.0.0.0', () => {
         console.log(`Netflix Code Monitor server running on port ${this.port}`);
         console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
         console.log(`Access the dashboard at: http://localhost:${this.port}`);

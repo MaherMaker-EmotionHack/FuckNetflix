@@ -154,6 +154,57 @@ class EmailMonitor extends EventEmitter {
   }
 
   /**
+   * Fetch recent emails (including read ones) for testing
+   * @param {number} days - Number of days to look back (default: 1)
+   */
+  async fetchRecentEmails(days = 1) {
+    try {
+      let searchCriteria;
+      
+      if (days === 0) {
+        // Fetch all Netflix emails (for testing/debugging)
+        console.log('Searching for all Netflix emails...');
+        searchCriteria = [
+          ['OR', ['FROM', this.config.searchFrom], ['SUBJECT', 'verification']],
+        ];
+      } else {
+        const date = new Date();
+        date.setDate(date.getDate() - days);
+        
+        // Format date as DD-MMM-YYYY (e.g., "07-Oct-2025") for IMAP
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const day = date.getDate();
+        const month = months[date.getMonth()];
+        const year = date.getFullYear();
+        const dateString = `${day}-${month}-${year}`;
+
+        console.log(`Searching for emails since: ${dateString}`);
+        searchCriteria = [
+          ['SINCE', dateString],
+          ['OR', ['FROM', this.config.searchFrom], ['SUBJECT', 'verification']],
+        ];
+      }
+
+      this.imap.search(searchCriteria, (err, results) => {
+        if (err) {
+          console.error('Error searching emails:', err.message);
+          return;
+        }
+
+        if (results.length === 0) {
+          console.log(`No Netflix emails found`);
+          return;
+        }
+
+        console.log(`Found ${results.length} Netflix email(s)`);
+        this.processEmails(results);
+      });
+    } catch (error) {
+      console.error('Error fetching recent emails:', error.message);
+    }
+  }
+
+  /**
    * Process emails and extract verification codes
    * @param {Array} emailIds - Array of email IDs to process
    */
@@ -166,6 +217,14 @@ class EmailMonitor extends EventEmitter {
     fetch.on('message', (msg, seqno) => {
       console.log(`Processing email ${seqno}`);
       let emailData = {};
+      let emailParsed = false;
+      let attributesParsed = false;
+
+      const checkAndProcess = () => {
+        if (emailParsed && attributesParsed) {
+          this.extractAndSaveCode(emailData);
+        }
+      };
 
       msg.on('body', (stream, info) => {
         let buffer = '';
@@ -173,23 +232,24 @@ class EmailMonitor extends EventEmitter {
           buffer += chunk.toString('utf8');
         });
 
-        stream.once('end', () => {
-          this.parseEmailContent(buffer)
-            .then((parsedEmail) => {
-              emailData = parsedEmail;
-            })
-            .catch((err) => {
-              console.error('Error parsing email:', err.message);
-            });
+        stream.once('end', async () => {
+          try {
+            const parsedEmail = await this.parseEmailContent(buffer);
+            emailData = { ...emailData, ...parsedEmail };
+            emailParsed = true;
+            checkAndProcess();
+          } catch (err) {
+            console.error('Error parsing email:', err.message);
+            emailParsed = true;
+            checkAndProcess();
+          }
         });
       });
 
       msg.once('attributes', (attrs) => {
         emailData.receivedAt = attrs.date;
-      });
-
-      msg.once('end', () => {
-        this.extractAndSaveCode(emailData);
+        attributesParsed = true;
+        checkAndProcess();
       });
     });
 
@@ -264,46 +324,54 @@ class EmailMonitor extends EventEmitter {
    * @returns {string|null} - Extracted verification code or null
    */
   extractVerificationCode(text, html) {
-    // Common patterns for Netflix verification codes
+    // Clean the content first - remove extra whitespace
+    const content = (text || html || '').replace(/\s+/g, ' ').trim();
+
+    // Common patterns for Netflix verification codes (more specific now)
     const patterns = [
-      // Netflix verification code patterns
-      /verification code:?\s*([A-Z0-9]{6,8})/i,
-      /verification code is:?\s*([A-Z0-9]{6,8})/i,
-      /code:?\s*([A-Z0-9]{6,8})/i,
-      /verification:?\s*([A-Z0-9]{6,8})/i,
-      // Numeric codes
-      /(\d{6,8})/,
-      // Alphanumeric codes
-      /([A-Z0-9]{6,8})/,
-      // Netflix specific patterns
-      /netflix.*code:?\s*([A-Z0-9]{6,8})/i,
-      /sign.*in.*code:?\s*([A-Z0-9]{6,8})/i,
+      // Most specific patterns first (Netflix specific)
+      /(?:sign\s*in|verification)\s*(?:code|to\s*netflix)[:\s]+(\d{4,8})/i,
+      /enter\s+this\s+code[:\s]+(\d{4,8})/i,
+      /code\s+above[:\s]+(\d{4,8})/i,
+      // Standalone 4-8 digit codes (only digits, surrounded by whitespace or start/end)
+      /(?:^|[^\d])(\d{4,8})(?:[^\d]|$)/,
     ];
 
     // Try to extract from plain text first
-    const content = text || html || '';
-
     for (const pattern of patterns) {
       const match = content.match(pattern);
       if (match && match[1]) {
         const code = match[1].trim();
-        // Validate code format (6-8 characters, alphanumeric)
-        if (/^[A-Z0-9]{6,8}$/i.test(code)) {
-          return code.toUpperCase();
+        // Validate code format (4-8 digits only for Netflix)
+        if (/^\d{4,8}$/.test(code)) {
+          // Filter out common false positives
+          const invalidCodes = ['1234', '0000', '9999', '12345678'];
+          if (!invalidCodes.includes(code)) {
+            return code;
+          }
         }
       }
     }
 
-    // If no code found in text, try HTML
+    // If no code found in text, try HTML (strip tags more thoroughly)
     if (html && html !== text) {
-      // Remove HTML tags and try again
-      const cleanHtml = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+      const cleanHtml = html
+        .replace(/<script[^>]*>.*?<\/script>/gi, '')
+        .replace(/<style[^>]*>.*?<\/style>/gi, '')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
       for (const pattern of patterns) {
         const match = cleanHtml.match(pattern);
         if (match && match[1]) {
           const code = match[1].trim();
-          if (/^[A-Z0-9]{6,8}$/i.test(code)) {
-            return code.toUpperCase();
+          if (/^\d{4,8}$/.test(code)) {
+            const invalidCodes = ['1234', '0000', '9999', '12345678'];
+            if (!invalidCodes.includes(code)) {
+              return code;
+            }
           }
         }
       }
