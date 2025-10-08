@@ -23,7 +23,7 @@ class NetflixCodeServer {
 
     this.database = new Database();
     this.emailMonitor = new EmailMonitor(process.env, this.database);
-    this.port = process.env.PORT || 3000;
+    this.port = process.env.PORT || 8080;
 
     this.setupMiddleware();
     this.setupRoutes();
@@ -108,6 +108,19 @@ class NetflixCodeServer {
     // Serve main application
     this.app.get('/', (req, res) => {
       res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    });
+
+    // Debug route for deployment
+    this.app.get('/debug', (req, res) => {
+      res.json({
+        status: 'Server is running',
+        timestamp: new Date().toISOString(),
+        environment: process.env.NODE_ENV || 'development',
+        port: this.port,
+        host: req.get('host'),
+        userAgent: req.get('user-agent'),
+        requestedUrl: req.originalUrl,
+      });
     });
 
     // Error handling middleware
